@@ -109,6 +109,22 @@
     { x: 762, y: 242, r: 11, color: PALETTE.cyan, phase: 3.1 },
   ];
 
+  // Collectible energy shards (reward gravity-switch routing)
+  const collectibles = [
+    { x: 232, y: 230, r: 9, collected: false, phase: 0.2 }, // Above upper-left hover platform
+    { x: 400, y: 168, r: 9, collected: false, phase: 1.0 }, // Near inverted ceiling rail entry
+    { x: 560, y: 158, r: 9, collected: false, phase: 1.8 }, // Along ceiling rail flip arc
+    { x: 462, y: 320, r: 9, collected: false, phase: 2.5 }, // On mid hover platform (safe left side)
+    { x: 645, y: 210, r: 9, collected: false, phase: 3.2 }, // Mid-air flip gap to right platform
+    { x: 720, y: 256, r: 9, collected: false, phase: 4.0 }, // Right platform approach to goal
+  ];
+
+  // Checkpoints (respawn points after activating)
+  const checkpoints = [
+    { x: 452, y: 356, platformIndex: 1, gravityDir: 1, activated: false, label: "CP-1" },
+    { x: 585, y: 130, platformIndex: 4, gravityDir: -1, activated: false, label: "CP-2" },
+  ];
+
   // Training level goal beacon on the right platform
   const goal = {
     x: 805,
@@ -235,20 +251,74 @@
     osc.stop(now + 0.36);
   }
 
-  function resetGame() {
+  function playCollectSound() {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.12);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
+
+  function playCheckpointSound() {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.setValueAtTime(570, now + 0.08);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
+  function resetGame(fullReset = false) {
     state.gameOver = false;
     state.levelComplete = false;
-    state.hasMoved = false;
-    state.hasFlipped = false;
-    player.x = 220;
-    player.y = platforms[0].y;
+
+    if (fullReset || !state.activeCheckpoint) {
+      state.hasMoved = false;
+      state.hasFlipped = false;
+      state.score = 0;
+      state.activeCheckpoint = null;
+      for (const c of collectibles) c.collected = false;
+      for (const cp of checkpoints) cp.activated = false;
+      player.x = 220;
+      player.y = platforms[0].y;
+      player.gravityDir = 1;
+      player.flipVisual = 1;
+      player.platform = platforms[0];
+      effects.indicatorSpin = 0;
+    } else {
+      // Respawn at the latest activated checkpoint
+      const cp = state.activeCheckpoint;
+      const plat = platforms[cp.platformIndex];
+      const platY = getPlatformY(plat);
+      player.x = cp.x;
+      player.y = cp.gravityDir === 1 ? platY : platY + plat.h;
+      player.gravityDir = cp.gravityDir;
+      player.flipVisual = cp.gravityDir;
+      player.platform = plat;
+      effects.indicatorSpin = cp.gravityDir === 1 ? 0 : Math.PI;
+    }
+
     player.vx = 0;
     player.vy = 0;
-    player.gravityDir = 1;
-    player.flipVisual = 1;
     player.flipCooldown = 0;
     player.grounded = true;
-    player.platform = platforms[0];
     player.squashX = 1;
     player.squashY = 1;
     player.facing = 1;
@@ -256,7 +326,6 @@
     player.thrusterParticles.length = 0;
     effects.ripples.length = 0;
     effects.flashAlpha = 0;
-    effects.indicatorSpin = 0;
   }
 
   function triggerWinState() {
@@ -400,7 +469,7 @@
   function handleKeyDown(e) {
     if (state.gameOver || state.levelComplete) {
       if (e.code === "KeyR" || e.code === "Enter" || e.code === "Space") {
-        if (!e.repeat) resetGame();
+        if (!e.repeat) resetGame(state.levelComplete);
         e.preventDefault();
       }
       return;
@@ -443,6 +512,8 @@
     levelComplete: false,
     hasMoved: false,
     hasFlipped: false,
+    score: 0,
+    activeCheckpoint: null,
     rafId: null,
     lastTime: 0,
     elapsed: 0,
@@ -709,6 +780,32 @@
     if (Math.hypot(dx, dy) < goal.r + 18) {
       triggerWinState();
       return;
+    }
+
+    // Check collectible energy shard pickups
+    const pCenterY = player.y - player.gravityDir * (player.height * 0.5);
+    for (const c of collectibles) {
+      if (c.collected) continue;
+      if (Math.hypot(player.x - c.x, pCenterY - c.y) < c.r + 18) {
+        c.collected = true;
+        state.score += 100;
+        playCollectSound();
+        effects.ripples.push({ x: c.x, y: c.y, r: 6, maxR: 48, life: 0, maxLife: 0.28, color: PALETTE.amber });
+      }
+    }
+
+    // Check checkpoint activation
+    for (const cp of checkpoints) {
+      if (cp.activated) continue;
+      const plat = platforms[cp.platformIndex];
+      const platY = getPlatformY(plat);
+      const cpY = cp.gravityDir === 1 ? platY - 22 : platY + plat.h + 22;
+      if (Math.hypot(player.x - cp.x, pCenterY - cpY) < 30) {
+        cp.activated = true;
+        state.activeCheckpoint = cp;
+        playCheckpointSound();
+        effects.ripples.push({ x: cp.x, y: cpY, r: 6, maxR: 60, life: 0, maxLife: 0.34, color: PALETTE.teal });
+      }
     }
 
     // Smooth visual tilt & stride cycle based on velocity
@@ -1244,6 +1341,10 @@
     ctx.font = "600 13px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
+    const collectedCount = collectibles.filter((c) => c.collected).length;
+    ctx.fillStyle = PALETTE.amber;
+    ctx.fillText(`SHARDS ${collectedCount}/${collectibles.length}  •  ${state.score}`, CONFIG.width - 96, 18);
+    ctx.fillStyle = PALETTE.textMuted;
     ctx.fillText(`${state.fps} FPS`, CONFIG.width - 22, 18);
 
     ctx.textAlign = "left";
@@ -1298,6 +1399,82 @@
         ctx.arc(midX, tipY - h.dir * 2, 1.4, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draw collectible energy shards and checkpoint pylons.
+   */
+  function drawCollectiblesAndCheckpoints() {
+    // Checkpoints
+    for (const cp of checkpoints) {
+      const plat = platforms[cp.platformIndex];
+      const platY = getPlatformY(plat);
+      const baseY = cp.gravityDir === 1 ? platY : platY + plat.h;
+      const topY = baseY - cp.gravityDir * 36;
+      const color = cp.activated ? PALETTE.teal : "#64748b";
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cp.x, baseY);
+      ctx.lineTo(cp.x, topY);
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      if (cp.activated) {
+        ctx.shadowColor = PALETTE.teal;
+        ctx.shadowBlur = 12;
+      }
+      ctx.beginPath();
+      ctx.arc(cp.x, topY, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.font = "600 9px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = cp.activated ? PALETTE.teal : "rgba(148, 163, 184, 0.7)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = cp.gravityDir === 1 ? "bottom" : "top";
+      ctx.fillText(cp.label, cp.x, topY - cp.gravityDir * 10);
+      ctx.restore();
+    }
+
+    // Collectible energy shards
+    for (const c of collectibles) {
+      if (c.collected) continue;
+      const y = c.y + Math.sin(state.elapsed * 3.2 + c.phase) * 4;
+
+      ctx.save();
+      ctx.translate(c.x, y);
+      ctx.rotate(state.elapsed * 1.4 + c.phase);
+
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 20);
+      glow.addColorStop(0, "rgba(251, 191, 36, 0.5)");
+      glow.addColorStop(1, "rgba(251, 191, 36, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.amber;
+      ctx.beginPath();
+      ctx.moveTo(0, -c.r);
+      ctx.lineTo(c.r * 0.72, 0);
+      ctx.lineTo(0, c.r);
+      ctx.lineTo(-c.r * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#fef3c7";
+      ctx.beginPath();
+      ctx.moveTo(0, -c.r * 0.45);
+      ctx.lineTo(c.r * 0.3, 0);
+      ctx.lineTo(0, c.r * 0.45);
+      ctx.lineTo(-c.r * 0.3, 0);
+      ctx.closePath();
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -1365,6 +1542,7 @@
     drawGravityOrbs();
     drawPlatforms();
     drawHazards();
+    drawCollectiblesAndCheckpoints();
     drawTrainingGuides();
     drawPlayer();
     drawDustMotes();
@@ -1395,9 +1573,10 @@
       ctx.textBaseline = "middle";
       ctx.fillText("TRAINING COMPLETE", CONFIG.width * 0.5, cardY + 46);
 
+      const collectedCount = collectibles.filter((c) => c.collected).length;
       ctx.fillStyle = PALETTE.textMuted;
       ctx.font = "500 14px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Gravity control verified", CONFIG.width * 0.5, cardY + 80);
+      ctx.fillText(`Score: ${state.score}  •  Shards: ${collectedCount}/${collectibles.length}`, CONFIG.width * 0.5, cardY + 80);
 
       ctx.fillStyle = PALETTE.text;
       ctx.font = "600 13px system-ui, -apple-system, sans-serif";
@@ -1436,7 +1615,11 @@
 
       ctx.fillStyle = PALETTE.text;
       ctx.font = "600 13px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Press R or SPACE to Restart", CONFIG.width * 0.5, cardY + 114);
+      ctx.fillText(
+        state.activeCheckpoint ? "Press R or SPACE to Respawn at Checkpoint" : "Press R or SPACE to Restart",
+        CONFIG.width * 0.5,
+        cardY + 114
+      );
       ctx.restore();
     }
   }
