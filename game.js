@@ -125,6 +125,21 @@
     { x: 585, y: 130, platformIndex: 4, gravityDir: -1, activated: false, label: "CP-2" },
   ];
 
+  // Predictable moving blocker obstacles (horizontal & vertical patterns)
+  const movingObstacles = [
+    // Vertical patrol drone between launch deck and ceiling rail
+    { x: 345, y: 225, w: 22, h: 66, axis: "y", amp: 74, speed: 1.45, phase: 0.0 },
+    // Horizontal patrol blocker guarding the final approach to the goal
+    { x: 640, y: 215, w: 62, h: 20, axis: "x", amp: 56, speed: 1.7, phase: 1.2 },
+  ];
+
+  function getMovingObstacleRect(obs) {
+    const offset = Math.sin(state.elapsed * obs.speed + obs.phase) * obs.amp;
+    const x = obs.axis === "x" ? obs.x + offset : obs.x;
+    const y = obs.axis === "y" ? obs.y + offset : obs.y;
+    return { x, y, w: obs.w, h: obs.h };
+  }
+
   // Training level goal beacon on the right platform
   const goal = {
     x: 805,
@@ -773,6 +788,18 @@
       }
     }
 
+    // Moving blocker collision detection (forgiving inset)
+    for (const obs of movingObstacles) {
+      const rect = getMovingObstacleRect(obs);
+      const inset = 3;
+      const hitX = box.right > rect.x + inset && box.left < rect.x + rect.w - inset;
+      const hitY = box.bottom > rect.y + inset && box.top < rect.y + rect.h - inset;
+      if (hitX && hitY) {
+        triggerLoseState();
+        return;
+      }
+    }
+
     // Check training goal beacon collision
     const goalY = getPlatformY(platforms[2]) - 26;
     const dx = player.x - goal.x;
@@ -1404,6 +1431,56 @@
   }
 
   /**
+   * Draw predictable moving blocker obstacles with visible travel rails.
+   */
+  function drawMovingObstacles() {
+    for (const obs of movingObstacles) {
+      const rect = getMovingObstacleRect(obs);
+      const pulse = 0.65 + 0.35 * Math.sin(state.elapsed * 6 + obs.phase);
+
+      ctx.save();
+      // Visible dashed guide rail showing full movement path
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.25)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      if (obs.axis === "y") {
+        const cx = obs.x + obs.w * 0.5;
+        ctx.moveTo(cx, obs.y - obs.amp + obs.h * 0.5);
+        ctx.lineTo(cx, obs.y + obs.amp + obs.h * 0.5);
+      } else {
+        const cy = obs.y + obs.h * 0.5;
+        ctx.moveTo(obs.x - obs.amp + obs.w * 0.5, cy);
+        ctx.lineTo(obs.x + obs.amp + obs.w * 0.5, cy);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Moving blocker body
+      ctx.fillStyle = "#1e1b2e";
+      ctx.strokeStyle = PALETTE.danger;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = PALETTE.danger;
+      ctx.shadowBlur = 10 * pulse;
+      ctx.beginPath();
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Glowing core stripe
+      ctx.fillStyle = PALETTE.dangerBright;
+      ctx.globalAlpha = 0.7 + 0.3 * pulse;
+      if (obs.axis === "y") {
+        ctx.fillRect(rect.x + rect.w * 0.5 - 2, rect.y + 10, 4, rect.h - 20);
+      } else {
+        ctx.fillRect(rect.x + 10, rect.y + rect.h * 0.5 - 2, rect.w - 20, 4);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
    * Draw collectible energy shards and checkpoint pylons.
    */
   function drawCollectiblesAndCheckpoints() {
@@ -1542,6 +1619,7 @@
     drawGravityOrbs();
     drawPlatforms();
     drawHazards();
+    drawMovingObstacles();
     drawCollectiblesAndCheckpoints();
     drawTrainingGuides();
     drawPlayer();
