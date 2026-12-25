@@ -83,17 +83,20 @@
     { x: 865, w: 58, h: 195, beacon: true, beaconPhase: 5.2 },
   ];
 
-  // Platforms (static + gently hovering anti-gravity platforms)
+  // Challenging single-screen platform layout with narrow landing pads & ceiling rails
   const platforms = [
-    // Main grounded launch deck
-    { x: 80, y: 418, w: 300, h: 26, type: "solid", accent: PALETTE.cyan, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
-    // Mid-air hovering gravity decks
-    { x: 425, y: 356, w: 185, h: 22, type: "hover", accent: PALETTE.teal, bobAmp: 6, bobSpeed: 1.6, bobPhase: 0.4 },
-    { x: 660, y: 292, w: 205, h: 22, type: "hover", accent: PALETTE.cyan, bobAmp: 7, bobSpeed: 1.3, bobPhase: 1.9 },
-    // Upper left platform
-    { x: 150, y: 262, w: 165, h: 20, type: "hover", accent: PALETTE.violet, bobAmp: 5, bobSpeed: 1.9, bobPhase: 2.7 },
-    // Inverted ceiling gravity rail
-    { x: 375, y: 112, w: 240, h: 18, type: "inverted", accent: PALETTE.violet, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
+    // Compact grounded launch deck
+    { x: 40, y: 424, w: 150, h: 24, type: "solid", accent: PALETTE.cyan, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
+    // Narrow stepping hover pad 1
+    { x: 245, y: 342, w: 100, h: 20, type: "hover", accent: PALETTE.teal, bobAmp: 5, bobSpeed: 1.5, bobPhase: 0.4 },
+    // Narrow mid hover pad 2 (checkpoint hub)
+    { x: 485, y: 330, w: 105, h: 20, type: "hover", accent: PALETTE.cyan, bobAmp: 5, bobSpeed: 1.4, bobPhase: 1.9 },
+    // Narrow goal landing pad
+    { x: 785, y: 310, w: 125, h: 22, type: "hover", accent: PALETTE.teal, bobAmp: 4, bobSpeed: 1.3, bobPhase: 2.7 },
+    // Narrow inverted ceiling rail 1
+    { x: 345, y: 112, w: 145, h: 18, type: "inverted", accent: PALETTE.violet, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
+    // Narrow inverted ceiling bridge 2
+    { x: 615, y: 108, w: 120, h: 18, type: "inverted", accent: PALETTE.violet, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
   ];
 
   // Vertical gravity flux columns
@@ -109,28 +112,30 @@
     { x: 762, y: 242, r: 11, color: PALETTE.cyan, phase: 3.1 },
   ];
 
-  // Collectible energy shards (reward gravity-switch routing)
+  // Collectible energy shards (reward precise gravity-switch timing)
   const collectibles = [
-    { x: 232, y: 230, r: 9, collected: false, phase: 0.2 }, // Above upper-left hover platform
-    { x: 400, y: 168, r: 9, collected: false, phase: 1.0 }, // Near inverted ceiling rail entry
-    { x: 560, y: 158, r: 9, collected: false, phase: 1.8 }, // Along ceiling rail flip arc
-    { x: 462, y: 320, r: 9, collected: false, phase: 2.5 }, // On mid hover platform (safe left side)
-    { x: 645, y: 210, r: 9, collected: false, phase: 3.2 }, // Mid-air flip gap to right platform
-    { x: 720, y: 256, r: 9, collected: false, phase: 4.0 }, // Right platform approach to goal
+    { x: 295, y: 300, r: 9, collected: false, phase: 0.2 }, // Above narrow hover pad 1
+    { x: 368, y: 162, r: 9, collected: false, phase: 0.9 }, // Ceiling rail 1 entry
+    { x: 468, y: 162, r: 9, collected: false, phase: 1.6 }, // Ceiling rail 1 exit
+    { x: 540, y: 292, r: 9, collected: false, phase: 2.3 }, // Above mid hover pad 2
+    { x: 675, y: 158, r: 9, collected: false, phase: 3.1 }, // Underside of ceiling bridge 2
+    { x: 808, y: 270, r: 9, collected: false, phase: 3.9 }, // Final approach to goal
   ];
 
   // Checkpoints (respawn points after activating)
   const checkpoints = [
-    { x: 452, y: 356, platformIndex: 1, gravityDir: 1, activated: false, label: "CP-1" },
-    { x: 585, y: 130, platformIndex: 4, gravityDir: -1, activated: false, label: "CP-2" },
+    { x: 515, y: 330, platformIndex: 2, gravityDir: 1, activated: false, label: "CP-1" },
+    { x: 645, y: 126, platformIndex: 5, gravityDir: -1, activated: false, label: "CP-2" },
   ];
 
-  // Predictable moving blocker obstacles (horizontal & vertical patterns)
+  // Predictable moving blocker obstacles (horizontal & vertical timing gates)
   const movingObstacles = [
-    // Vertical patrol drone between launch deck and ceiling rail
-    { x: 345, y: 225, w: 22, h: 66, axis: "y", amp: 74, speed: 1.45, phase: 0.0 },
-    // Horizontal patrol blocker guarding the final approach to the goal
-    { x: 640, y: 215, w: 62, h: 20, axis: "x", amp: 56, speed: 1.7, phase: 1.2 },
+    // Vertical patrol drone guarding gap 1
+    { x: 208, y: 270, w: 20, h: 58, axis: "y", amp: 68, speed: 1.45, phase: 0.0 },
+    // Vertical patrol drone guarding the mid-to-ceiling transition
+    { x: 458, y: 220, w: 20, h: 62, axis: "y", amp: 70, speed: 1.65, phase: 1.1 },
+    // Horizontal patrol blocker guarding the final drop to the goal pad
+    { x: 735, y: 210, w: 58, h: 18, axis: "x", amp: 52, speed: 1.8, phase: 0.7 },
   ];
 
   function getMovingObstacleRect(obs) {
@@ -140,17 +145,17 @@
     return { x, y, w: obs.w, h: obs.h };
   }
 
-  // Training level goal beacon on the right platform
+  // Goal beacon on the narrow right landing pad
   const goal = {
-    x: 805,
-    y: 292,
+    x: 855,
+    y: 310,
     r: 18,
   };
 
-  // Player character state (positioned on the main launch deck)
+  // Player character state (positioned on the compact launch deck)
   const player = {
-    x: 220,
-    y: 418, // Foot/anchor Y (bottom of player when gravity is down, top when up)
+    x: 110,
+    y: 424, // Foot/anchor Y (bottom of player when gravity is down, top when up)
     width: 32,
     height: 50,
     vx: 0,
@@ -311,7 +316,7 @@
       state.activeCheckpoint = null;
       for (const c of collectibles) c.collected = false;
       for (const cp of checkpoints) cp.activated = false;
-      player.x = 220;
+      player.x = 110;
       player.y = platforms[0].y;
       player.gravityDir = 1;
       player.flipVisual = 1;
@@ -387,18 +392,19 @@
     floorY: CONFIG.height - 16,
   };
 
-  // Stationary spike hazards (floor, ceiling, and platform-mounted)
+  // Stationary spike hazards (combined floor, ceiling, and edge traps)
   // dir: -1 points UP (mounted on floor/top of platform), 1 points DOWN (mounted on ceiling/underside)
   const hazards = [
-    // Arena floor spike strips
-    { x: 410, y: ARENA.floorY, w: 140, h: 22, dir: -1, platformIndex: null, phase: 0.2 },
-    { x: 690, y: ARENA.floorY, w: 130, h: 22, dir: -1, platformIndex: null, phase: 1.5 },
-    // Arena ceiling spike strips
-    { x: 165, y: ARENA.ceilingY, w: 120, h: 22, dir: 1, platformIndex: null, phase: 0.9 },
-    { x: 675, y: ARENA.ceilingY, w: 135, h: 22, dir: 1, platformIndex: null, phase: 2.3 },
-    // Platform-mounted spike traps
-    { x: 492, y: 0, w: 52, h: 18, dir: -1, platformIndex: 1, phase: 1.1 }, // Top of mid hover platform
-    { x: 468, y: 0, w: 56, h: 18, dir: 1, platformIndex: 4, phase: 2.8 },  // Underside of inverted ceiling rail
+    // Arena floor spike strips covering the gaps
+    { x: 225, y: ARENA.floorY, w: 145, h: 22, dir: -1, platformIndex: null, phase: 0.2 },
+    { x: 415, y: ARENA.floorY, w: 165, h: 22, dir: -1, platformIndex: null, phase: 1.1 },
+    { x: 630, y: ARENA.floorY, w: 175, h: 22, dir: -1, platformIndex: null, phase: 1.9 },
+    // Arena ceiling spike strips covering the gaps
+    { x: 120, y: ARENA.ceilingY, w: 160, h: 22, dir: 1, platformIndex: null, phase: 0.6 },
+    { x: 505, y: ARENA.ceilingY, w: 95, h: 22, dir: 1, platformIndex: null, phase: 1.5 },
+    { x: 760, y: ARENA.ceilingY, w: 145, h: 22, dir: 1, platformIndex: null, phase: 2.4 },
+    // Underside trap on inverted ceiling rail 1 (requires careful landing on edges)
+    { x: 400, y: 0, w: 42, h: 18, dir: 1, platformIndex: 4, phase: 2.8 },
   ];
 
   function getHazardRect(h) {
@@ -800,8 +806,8 @@
       }
     }
 
-    // Check training goal beacon collision
-    const goalY = getPlatformY(platforms[2]) - 26;
+    // Check goal beacon collision on the right landing pad
+    const goalY = getPlatformY(platforms[3]) - 26;
     const dx = player.x - goal.x;
     const dy = (player.y - player.gravityDir * (player.height * 0.5)) - goalY;
     if (Math.hypot(dx, dy) < goal.r + 18) {
@@ -1560,8 +1566,8 @@
    * Draw the training level goal beacon and brief in-world control hints.
    */
   function drawTrainingGuides() {
-    // Goal beacon hovering above the right platform
-    const platY = getPlatformY(platforms[2]);
+    // Goal beacon hovering above the narrow right landing pad
+    const platY = getPlatformY(platforms[3]);
     const gy = platY - 28 + Math.sin(state.elapsed * 2.5) * 4;
     const pulse = 1 + 0.14 * Math.sin(state.elapsed * 3.8);
 
@@ -1597,15 +1603,15 @@
 
     // Prompt 1: Move
     ctx.fillStyle = state.hasMoved ? "rgba(148, 163, 184, 0.35)" : "rgba(226, 232, 240, 0.85)";
-    ctx.fillText("← → / A D  MOVE", 225, 344);
+    ctx.fillText("← → / A D  MOVE", 115, 360);
 
     // Prompt 2: Flip Gravity
     ctx.fillStyle = state.hasFlipped ? "rgba(167, 139, 250, 0.45)" : "rgba(196, 181, 253, 0.92)";
-    ctx.fillText("SPACE / ↑  FLIP GRAVITY", 388, 210);
+    ctx.fillText("SPACE / ↑  FLIP GRAVITY", 345, 224);
 
     // Prompt 3: Hazard warning
     ctx.fillStyle = "rgba(253, 164, 175, 0.72)";
-    ctx.fillText("AVOID SPIKES", 480, ARENA.floorY - 38);
+    ctx.fillText("TIME YOUR FLIPS", 680, ARENA.floorY - 38);
 
     ctx.restore();
   }
