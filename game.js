@@ -125,12 +125,86 @@
     platform: null,      // Currently occupied platform (for smooth riding)
     flipVisual: 1,       // Smoothly interpolates between 1 and -1 for sprite flip
     flipCooldown: 0,
+    squashX: 1,          // Squash & stretch animation scales
+    squashY: 1,
     facing: 1,
     tilt: 0,
     walkCycle: 0,
     hoverOffset: 0,
     thrusterParticles: [],
   };
+
+  // Visual feedback effects for gravity switching
+  const effects = {
+    ripples: [],
+    flashAlpha: 0,
+    flashColor: PALETTE.cyan,
+    indicatorSpin: 0,
+  };
+
+  // Procedural Web Audio API sound effects (zero external assets required)
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        audioCtx = new AudioContextClass();
+      }
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playGravityFlipSound(newDir) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const now = ac.currentTime;
+
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "triangle";
+
+    if (newDir === -1) {
+      // Rising sci-fi sweep for upward gravity
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.16);
+    } else {
+      // Falling sci-fi sweep for downward gravity
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.16);
+    }
+
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  function playLandSound(impactSpeed) {
+    const ac = ensureAudio();
+    if (!ac || impactSpeed < 120) return;
+    const now = ac.currentTime;
+    const vol = Math.min(0.12, (impactSpeed / 680) * 0.12);
+
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.08);
+
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
 
   // World ceiling & floor Y positions so the player stays inside the arena
   const ARENA = {
@@ -172,6 +246,16 @@
     player.vy = nextDir * 110; // Crisp initial impulse in the new gravity direction
     player.vx *= 0.85;         // Slight horizontal damping prevents uncontrolled drift
     player.flipCooldown = 0.18;
+    player.squashX = 0.78;
+    player.squashY = 1.24;
+
+    // Trigger shockwave ripple, subtle screen flash, and audio cue
+    const centerY = player.y - player.gravityDir * (player.height * 0.5);
+    const color = nextDir === 1 ? PALETTE.cyan : PALETTE.violet;
+    effects.ripples.push({ x: player.x, y: centerY, r: 10, maxR: 92, life: 0, maxLife: 0.36, color });
+    effects.flashAlpha = 0.14;
+    effects.flashColor = color;
+    playGravityFlipSound(nextDir);
 
     // Burst of gravity-flip particles
     for (let i = 0; i < 12; i++) {
@@ -179,7 +263,7 @@
       const speed = 60 + Math.random() * 90;
       player.thrusterParticles.push({
         x: player.x,
-        y: player.y - player.gravityDir * (player.height * 0.5),
+        y: centerY,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
         life: 0,
@@ -202,10 +286,10 @@
     } else if (e.code === "ArrowRight" || e.code === "KeyD") {
       keys.right = true;
       e.preventDefault();
-    } else if (e.code === "Space") {
+    } else if (e.code === "Space" || e.code === "ArrowUp") {
       if (!e.repeat) flipGravity();
       e.preventDefault();
-    } else if (e.code === "ArrowUp" || e.code === "KeyW") {
+    } else if (e.code === "KeyW") {
       if (!e.repeat) flipGravity(-1);
       e.preventDefault();
     } else if (e.code === "ArrowDown" || e.code === "KeyS") {
@@ -295,11 +379,31 @@
       if (mote.x > CONFIG.width + 10) mote.x = -10;
     }
 
-    // Update gravity flip cooldown & smooth visual inversion
+    // Update gravity flip cooldown, smooth visual inversion, and squash & stretch
     if (player.flipCooldown > 0) {
       player.flipCooldown = Math.max(0, player.flipCooldown - dt);
     }
     player.flipVisual += (player.gravityDir - player.flipVisual) * Math.min(1, dt * 14);
+    player.squashX += (1 - player.squashX) * Math.min(1, dt * 12);
+    player.squashY += (1 - player.squashY) * Math.min(1, dt * 12);
+
+    // Smoothly rotate HUD gravity indicator arrow (0 = down, PI = up)
+    const targetSpin = player.gravityDir === 1 ? 0 : Math.PI;
+    effects.indicatorSpin += (targetSpin - effects.indicatorSpin) * Math.min(1, dt * 12);
+
+    // Fade screen flash & expand gravity shockwave ripples
+    if (effects.flashAlpha > 0) {
+      effects.flashAlpha = Math.max(0, effects.flashAlpha - dt * 0.55);
+    }
+    for (let i = effects.ripples.length - 1; i >= 0; i--) {
+      const rp = effects.ripples[i];
+      rp.life += dt;
+      const t = rp.life / rp.maxLife;
+      rp.r = 10 + (rp.maxR - 10) * (1 - Math.pow(1 - t, 3));
+      if (rp.life >= rp.maxLife) {
+        effects.ripples.splice(i, 1);
+      }
+    }
 
     // Horizontal movement input with smooth acceleration & deceleration
     const inputDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
@@ -359,6 +463,8 @@
     player.y += player.vy * dt;
 
     // Vertical AABB collision pass with solid platforms, floor, and ceiling
+    const wasGrounded = player.grounded;
+    const impactVy = Math.abs(player.vy);
     const wasOnPlatform = player.platform;
     player.grounded = false;
     player.platform = null;
@@ -428,6 +534,13 @@
         player.grounded = true;
         player.platform = null;
       }
+    }
+
+    // Subtle squash & audio thud on landing
+    if (player.grounded && !wasGrounded && impactVy > 130) {
+      player.squashX = 1.22;
+      player.squashY = 0.8;
+      playLandSound(impactVy);
     }
 
     // Smooth visual tilt & stride cycle based on velocity
@@ -798,7 +911,7 @@
     ctx.save();
     ctx.translate(px, bodyY);
     ctx.rotate(player.tilt);
-    ctx.scale(player.facing, player.flipVisual);
+    ctx.scale(player.facing * player.squashX, player.flipVisual * player.squashY);
 
     // Back anti-gravity thruster pack
     ctx.fillStyle = PALETTE.suitDark;
@@ -888,26 +1001,87 @@
   }
 
   /**
-   * Minimal, readable HUD overlay.
+   * Minimal, readable HUD overlay with visual gravity direction indicator.
    */
   function drawHUD() {
+    const accent = player.gravityDir === 1 ? PALETTE.cyan : PALETTE.violet;
+
+    // Expanding gravity shockwave ripples
+    for (const rp of effects.ripples) {
+      const alpha = (1 - rp.life / rp.maxLife) * 0.65;
+      ctx.save();
+      ctx.strokeStyle = rp.color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 2.5 * (1 - rp.life / rp.maxLife) + 0.5;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle tinted screen flash on gravity flip
+    if (effects.flashAlpha > 0) {
+      ctx.save();
+      ctx.fillStyle = effects.flashColor;
+      ctx.globalAlpha = effects.flashAlpha;
+      ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.font = "600 13px system-ui, -apple-system, sans-serif";
     ctx.fillStyle = PALETTE.textMuted;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText("SECTOR 01  •  ", 22, 18);
-    ctx.fillStyle = player.gravityDir === 1 ? PALETTE.cyan : PALETTE.violet;
-    ctx.fillText(player.gravityDir === 1 ? "GRAVITY: ↓ NORMAL" : "GRAVITY: ↑ INVERTED", 118, 18);
+    ctx.fillText("SECTOR 01", 22, 18);
+
+    // Visual gravity direction indicator badge (top-center)
+    const badgeW = 148;
+    const badgeH = 30;
+    const badgeX = (CONFIG.width - badgeW) * 0.5;
+    const badgeY = 12;
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 15);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rotating gravity arrow icon inside the badge
+    ctx.save();
+    ctx.translate(badgeX + 22, badgeY + badgeH * 0.5);
+    ctx.rotate(effects.indicatorSpin);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(0, 6);
+    ctx.moveTo(-4.5, 1.5);
+    ctx.lineTo(0, 6);
+    ctx.lineTo(4.5, 1.5);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = "600 12px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(player.gravityDir === 1 ? "GRAVITY: DOWN" : "GRAVITY: UP", badgeX + 38, badgeY + badgeH * 0.5 + 0.5);
 
     ctx.fillStyle = PALETTE.textMuted;
+    ctx.font = "600 13px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "right";
+    ctx.textBaseline = "top";
     ctx.fillText(`${state.fps} FPS`, CONFIG.width - 22, 18);
 
     ctx.textAlign = "left";
     ctx.fillStyle = "rgba(148, 163, 184, 0.75)";
     ctx.font = "500 12px system-ui, -apple-system, sans-serif";
-    ctx.fillText("CONTROLS: ← → / A D  MOVE  •  SPACE / ↑ ↓  FLIP GRAVITY", 22, CONFIG.height - 40);
+    ctx.fillText("CONTROLS: ← → / A D  MOVE  •  SPACE / ↑  FLIP GRAVITY", 22, CONFIG.height - 40);
     ctx.restore();
   }
 
