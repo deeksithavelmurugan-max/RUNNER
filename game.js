@@ -113,10 +113,45 @@
     y: 418, // Foot/base anchor Y when grounded
     width: 32,
     height: 50,
+    vx: 0,
+    maxSpeed: 260,
+    acceleration: 1600,
+    deceleration: 1350,
     facing: 1,
+    tilt: 0,
+    walkCycle: 0,
     hoverOffset: 0,
     thrusterParticles: [],
   };
+
+  // Responsive keyboard input state
+  const keys = {
+    left: false,
+    right: false,
+  };
+
+  function handleKeyDown(e) {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") {
+      keys.left = true;
+      e.preventDefault();
+    } else if (e.code === "ArrowRight" || e.code === "KeyD") {
+      keys.right = true;
+      e.preventDefault();
+    }
+  }
+
+  function handleKeyUp(e) {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") {
+      keys.left = false;
+    } else if (e.code === "ArrowRight" || e.code === "KeyD") {
+      keys.right = false;
+    }
+  }
+
+  function resetKeys() {
+    keys.left = false;
+    keys.right = false;
+  }
 
   const state = {
     running: false,
@@ -186,21 +221,65 @@
       if (mote.x > CONFIG.width + 10) mote.x = -10;
     }
 
-    // Smooth player idle hover / breathing
-    player.hoverOffset = Math.sin(state.elapsed * 2.8) * 2.5;
+    // Horizontal movement input with smooth acceleration & deceleration
+    const inputDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
 
-    // Spawn subtle anti-gravity thruster particles behind the player
+    if (inputDir !== 0) {
+      player.vx += inputDir * player.acceleration * dt;
+      // Clamp to maximum speed
+      if (player.vx > player.maxSpeed) player.vx = player.maxSpeed;
+      if (player.vx < -player.maxSpeed) player.vx = -player.maxSpeed;
+      player.facing = inputDir;
+    } else {
+      // Smooth deceleration (friction) to a stop
+      const decelAmount = player.deceleration * dt;
+      if (Math.abs(player.vx) <= decelAmount) {
+        player.vx = 0;
+      } else {
+        player.vx -= Math.sign(player.vx) * decelAmount;
+      }
+    }
+
+    // Apply horizontal velocity and enforce launch deck boundaries
+    player.x += player.vx * dt;
+    const deck = platforms[0];
+    const halfWidth = player.width * 0.5;
+    const minX = deck.x + halfWidth;
+    const maxX = deck.x + deck.w - halfWidth;
+
+    if (player.x < minX) {
+      player.x = minX;
+      player.vx = 0;
+    } else if (player.x > maxX) {
+      player.x = maxX;
+      player.vx = 0;
+    }
+
+    // Smooth visual tilt & stride cycle based on velocity
+    const speedRatio = Math.abs(player.vx) / player.maxSpeed;
+    const targetTilt = (player.vx / player.maxSpeed) * 0.14;
+    player.tilt += (targetTilt - player.tilt) * Math.min(1, dt * 12);
+
+    if (speedRatio > 0.05) {
+      player.walkCycle += dt * (6 + speedRatio * 8);
+      player.hoverOffset = Math.sin(player.walkCycle * 2) * 1.6;
+    } else {
+      player.hoverOffset = Math.sin(state.elapsed * 2.8) * 2.5;
+    }
+
+    // Spawn anti-gravity thruster particles behind the player (more intense when moving)
+    const spawnInterval = speedRatio > 0.1 ? 0.032 : 0.055;
     state.spawnTimer += dt;
-    if (state.spawnTimer >= 0.055) {
+    if (state.spawnTimer >= spawnInterval) {
       state.spawnTimer = 0;
       player.thrusterParticles.push({
         x: player.x - player.facing * 12 + (Math.random() - 0.5) * 4,
         y: player.y - 18 + player.hoverOffset,
-        vx: -player.facing * (12 + Math.random() * 14),
-        vy: 18 + Math.random() * 20,
+        vx: -player.facing * (14 + speedRatio * 48 + Math.random() * 14),
+        vy: 14 + Math.random() * 18,
         life: 0,
-        maxLife: 0.45 + Math.random() * 0.25,
-        radius: 2.2 + Math.random() * 2,
+        maxLife: 0.4 + Math.random() * 0.25,
+        radius: 2.2 + speedRatio * 1.4 + Math.random() * 1.8,
       });
     }
 
@@ -529,6 +608,7 @@
 
     ctx.save();
     ctx.translate(px, bodyY);
+    ctx.rotate(player.tilt);
     ctx.scale(player.facing, 1);
 
     // Back anti-gravity thruster pack
@@ -539,16 +619,19 @@
     ctx.fillStyle = PALETTE.cyan;
     ctx.fillRect(-14, 10, 5, 3);
 
-    // Legs / boots
+    // Animated legs / boots
+    const speedRatio = Math.abs(player.vx) / player.maxSpeed;
+    const stride = Math.sin(player.walkCycle) * 5 * speedRatio;
+
     ctx.fillStyle = PALETTE.suitShade;
     ctx.beginPath();
-    ctx.roundRect(-8, 12, 6, 12, 3);
-    ctx.roundRect(2, 12, 6, 12, 3);
+    ctx.roundRect(-8 + stride, 12, 6, 12, 3);
+    ctx.roundRect(2 - stride, 12, 6, 12, 3);
     ctx.fill();
 
     ctx.fillStyle = PALETTE.suitDark;
-    ctx.fillRect(-9, 20, 8, 4);
-    ctx.fillRect(1, 20, 8, 4);
+    ctx.fillRect(-9 + stride, 20, 8, 4);
+    ctx.fillRect(1 - stride, 20, 8, 4);
 
     // Torso
     ctx.fillStyle = PALETTE.suitWhite;
@@ -628,6 +711,11 @@
 
     ctx.textAlign = "right";
     ctx.fillText(`${state.fps} FPS`, CONFIG.width - 22, 18);
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(148, 163, 184, 0.75)";
+    ctx.font = "500 12px system-ui, -apple-system, sans-serif";
+    ctx.fillText("CONTROLS: ← → / A D  MOVE", 22, CONFIG.height - 28);
     ctx.restore();
   }
 
@@ -677,6 +765,9 @@
   }
 
   window.addEventListener("resize", resizeCanvas);
+  window.addEventListener("keydown", handleKeyDown);
+  window.addEventListener("keyup", handleKeyUp);
+  window.addEventListener("blur", resetKeys);
   window.addEventListener("beforeunload", stop);
 
   resizeCanvas();
