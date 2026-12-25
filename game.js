@@ -26,6 +26,8 @@
     suitShade: "#cbd5e1",
     suitDark: "#334155",
     visor: "#0b1120",
+    danger: "#f43f5e",
+    dangerBright: "#fda4af",
     text: "#e6edf3",
     textMuted: "#94a3b8",
   };
@@ -206,11 +208,104 @@
     osc.stop(now + 0.1);
   }
 
+  function playLoseSound() {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const now = ac.currentTime;
+
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.32);
+
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.36);
+  }
+
+  function resetGame() {
+    state.gameOver = false;
+    player.x = 220;
+    player.y = platforms[0].y;
+    player.vx = 0;
+    player.vy = 0;
+    player.gravityDir = 1;
+    player.flipVisual = 1;
+    player.flipCooldown = 0;
+    player.grounded = true;
+    player.platform = platforms[0];
+    player.squashX = 1;
+    player.squashY = 1;
+    player.facing = 1;
+    player.tilt = 0;
+    player.thrusterParticles.length = 0;
+    effects.ripples.length = 0;
+    effects.flashAlpha = 0;
+    effects.indicatorSpin = 0;
+  }
+
+  function triggerLoseState() {
+    if (state.gameOver) return;
+    state.gameOver = true;
+    player.vx = 0;
+    player.vy = 0;
+    const centerY = player.y - player.gravityDir * (player.height * 0.5);
+    effects.ripples.push({ x: player.x, y: centerY, r: 10, maxR: 120, life: 0, maxLife: 0.45, color: PALETTE.danger });
+    effects.flashAlpha = 0.28;
+    effects.flashColor = PALETTE.danger;
+    playLoseSound();
+
+    for (let i = 0; i < 20; i++) {
+      const angle = (Math.PI * 2 * i) / 20 + Math.random() * 0.2;
+      const speed = 70 + Math.random() * 140;
+      player.thrusterParticles.push({
+        x: player.x,
+        y: centerY,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.35,
+        radius: 2.5 + Math.random() * 2.5,
+      });
+    }
+  }
+
   // World ceiling & floor Y positions so the player stays inside the arena
   const ARENA = {
     ceilingY: 16,
     floorY: CONFIG.height - 16,
   };
+
+  // Stationary spike hazards (floor, ceiling, and platform-mounted)
+  // dir: -1 points UP (mounted on floor/top of platform), 1 points DOWN (mounted on ceiling/underside)
+  const hazards = [
+    // Arena floor spike strips
+    { x: 410, y: ARENA.floorY, w: 140, h: 22, dir: -1, platformIndex: null, phase: 0.2 },
+    { x: 690, y: ARENA.floorY, w: 130, h: 22, dir: -1, platformIndex: null, phase: 1.5 },
+    // Arena ceiling spike strips
+    { x: 165, y: ARENA.ceilingY, w: 120, h: 22, dir: 1, platformIndex: null, phase: 0.9 },
+    { x: 675, y: ARENA.ceilingY, w: 135, h: 22, dir: 1, platformIndex: null, phase: 2.3 },
+    // Platform-mounted spike traps
+    { x: 492, y: 0, w: 52, h: 18, dir: -1, platformIndex: 1, phase: 1.1 }, // Top of mid hover platform
+    { x: 468, y: 0, w: 56, h: 18, dir: 1, platformIndex: 4, phase: 2.8 },  // Underside of inverted ceiling rail
+  ];
+
+  function getHazardRect(h) {
+    let baseY = h.y;
+    if (h.platformIndex !== null) {
+      const plat = platforms[h.platformIndex];
+      const platY = getPlatformY(plat);
+      baseY = h.dir === -1 ? platY : platY + plat.h;
+    }
+    const top = h.dir === -1 ? baseY - h.h : baseY;
+    const bottom = h.dir === -1 ? baseY : baseY + h.h;
+    return { x: h.x, y: top, w: h.w, h: h.h, baseY, top, bottom };
+  }
 
   function getPlatformY(plat) {
     return plat.y + (plat.bobAmp ? Math.sin(state.elapsed * plat.bobSpeed + plat.bobPhase) * plat.bobAmp : 0);
@@ -280,6 +375,14 @@
   };
 
   function handleKeyDown(e) {
+    if (state.gameOver) {
+      if (e.code === "KeyR" || e.code === "Enter" || e.code === "Space") {
+        if (!e.repeat) resetGame();
+        e.preventDefault();
+      }
+      return;
+    }
+
     if (e.code === "ArrowLeft" || e.code === "KeyA") {
       keys.left = true;
       e.preventDefault();
@@ -313,6 +416,7 @@
 
   const state = {
     running: false,
+    gameOver: false,
     rafId: null,
     lastTime: 0,
     elapsed: 0,
@@ -403,6 +507,20 @@
       if (rp.life >= rp.maxLife) {
         effects.ripples.splice(i, 1);
       }
+    }
+
+    // Update particles even during game-over state
+    if (state.gameOver) {
+      for (let i = player.thrusterParticles.length - 1; i >= 0; i--) {
+        const p = player.thrusterParticles[i];
+        p.life += dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.life >= p.maxLife) {
+          player.thrusterParticles.splice(i, 1);
+        }
+      }
+      return;
     }
 
     // Horizontal movement input with smooth acceleration & deceleration
@@ -541,6 +659,20 @@
       player.squashX = 1.22;
       player.squashY = 0.8;
       playLandSound(impactVy);
+    }
+
+    // Hazard collision detection (forgiving inset hitbox around spikes)
+    box = getPlayerBounds(player.x, player.y, player.gravityDir);
+    for (const h of hazards) {
+      const rect = getHazardRect(h);
+      const insetX = 4;
+      const insetY = 3;
+      const hitX = box.right > rect.x + insetX && box.left < rect.x + rect.w - insetX;
+      const hitY = box.bottom > rect.y + insetY && box.top < rect.bottom - insetY;
+      if (hitX && hitY) {
+        triggerLoseState();
+        return;
+      }
     }
 
     // Smooth visual tilt & stride cycle based on velocity
@@ -1086,6 +1218,55 @@
   }
 
   /**
+   * Draw stationary spike hazards with pulsing neon glow animations.
+   */
+  function drawHazards() {
+    for (const h of hazards) {
+      const rect = getHazardRect(h);
+      const pulse = 0.65 + 0.35 * Math.sin(state.elapsed * 5.2 + h.phase);
+      const spikeW = 14;
+      const count = Math.max(2, Math.floor(rect.w / spikeW));
+      const actualW = rect.w / count;
+
+      // Glowing danger base strip
+      ctx.save();
+      ctx.fillStyle = PALETTE.danger;
+      ctx.shadowColor = PALETTE.danger;
+      ctx.shadowBlur = 12 * pulse;
+      const stripY = h.dir === -1 ? rect.baseY - 3 : rect.baseY;
+      ctx.fillRect(rect.x, stripY, rect.w, 3);
+      ctx.shadowBlur = 0;
+
+      // Individual metallic-crimson spikes
+      for (let i = 0; i < count; i++) {
+        const sx = rect.x + i * actualW;
+        const midX = sx + actualW * 0.5;
+        const tipY = h.dir === -1 ? rect.baseY - rect.h : rect.baseY + rect.h;
+
+        const spikeGrad = ctx.createLinearGradient(midX, rect.baseY, midX, tipY);
+        spikeGrad.addColorStop(0, "#881337");
+        spikeGrad.addColorStop(0.55, PALETTE.danger);
+        spikeGrad.addColorStop(1, PALETTE.dangerBright);
+
+        ctx.fillStyle = spikeGrad;
+        ctx.beginPath();
+        ctx.moveTo(sx + 1, rect.baseY);
+        ctx.lineTo(midX, tipY);
+        ctx.lineTo(sx + actualW - 1, rect.baseY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Pulsing energy glint at each spike tip
+        ctx.fillStyle = `rgba(255, 241, 242, ${0.45 + 0.55 * pulse})`;
+        ctx.beginPath();
+        ctx.arc(midX, tipY - h.dir * 2, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
    * Render the full scene in logical coordinates.
    */
   function render() {
@@ -1093,9 +1274,45 @@
     drawFluxColumns();
     drawGravityOrbs();
     drawPlatforms();
+    drawHazards();
     drawPlayer();
     drawDustMotes();
     drawHUD();
+
+    // Lose state overlay card
+    if (state.gameOver) {
+      ctx.save();
+      ctx.fillStyle = "rgba(7, 11, 20, 0.65)";
+      ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+
+      const cardW = 360;
+      const cardH = 148;
+      const cardX = (CONFIG.width - cardW) * 0.5;
+      const cardY = (CONFIG.height - cardH) * 0.5;
+
+      ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
+      ctx.strokeStyle = PALETTE.danger;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cardX, cardY, cardW, cardH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.danger;
+      ctx.font = "700 28px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("SYSTEM BREACH", CONFIG.width * 0.5, cardY + 46);
+
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.font = "500 14px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Hazard contact detected", CONFIG.width * 0.5, cardY + 80);
+
+      ctx.fillStyle = PALETTE.text;
+      ctx.font = "600 13px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Press R or SPACE to Restart", CONFIG.width * 0.5, cardY + 114);
+      ctx.restore();
+    }
   }
 
   /**
