@@ -110,19 +110,64 @@
   // Player character state (positioned on the main launch deck)
   const player = {
     x: 220,
-    y: 418, // Foot/base anchor Y when grounded
+    y: 418, // Foot/anchor Y (bottom of player when gravity is down, top when up)
     width: 32,
     height: 50,
     vx: 0,
+    vy: 0,
     maxSpeed: 260,
     acceleration: 1600,
     deceleration: 1350,
+    gravityDir: 1,       // 1 = downward, -1 = upward
+    gravityForce: 1400,
+    maxFallSpeed: 680,
+    grounded: true,
+    flipVisual: 1,       // Smoothly interpolates between 1 and -1 for sprite flip
+    flipCooldown: 0,
     facing: 1,
     tilt: 0,
     walkCycle: 0,
     hoverOffset: 0,
     thrusterParticles: [],
   };
+
+  // World ceiling & floor Y positions so the player stays inside the arena
+  const ARENA = {
+    ceilingY: 16,
+    floorY: CONFIG.height - 16,
+  };
+
+  function getPlatformY(plat) {
+    return plat.y + (plat.bobAmp ? Math.sin(state.elapsed * plat.bobSpeed + plat.bobPhase) * plat.bobAmp : 0);
+  }
+
+  function flipGravity(targetDir = null) {
+    if (!player.grounded || player.flipCooldown > 0) return;
+
+    const nextDir = targetDir === null ? -player.gravityDir : targetDir;
+    if (nextDir === player.gravityDir) return;
+
+    player.gravityDir = nextDir;
+    player.grounded = false;
+    player.vy = nextDir * 110; // Crisp initial impulse in the new gravity direction
+    player.vx *= 0.85;         // Slight horizontal damping prevents uncontrolled drift
+    player.flipCooldown = 0.18;
+
+    // Burst of gravity-flip particles
+    for (let i = 0; i < 12; i++) {
+      const angle = (Math.PI * 2 * i) / 12 + Math.random() * 0.3;
+      const speed = 60 + Math.random() * 90;
+      player.thrusterParticles.push({
+        x: player.x,
+        y: player.y - player.gravityDir * (player.height * 0.5),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.2,
+        radius: 2.5 + Math.random() * 2,
+      });
+    }
+  }
 
   // Responsive keyboard input state
   const keys = {
@@ -136,6 +181,15 @@
       e.preventDefault();
     } else if (e.code === "ArrowRight" || e.code === "KeyD") {
       keys.right = true;
+      e.preventDefault();
+    } else if (e.code === "Space") {
+      if (!e.repeat) flipGravity();
+      e.preventDefault();
+    } else if (e.code === "ArrowUp" || e.code === "KeyW") {
+      if (!e.repeat) flipGravity(-1);
+      e.preventDefault();
+    } else if (e.code === "ArrowDown" || e.code === "KeyS") {
+      if (!e.repeat) flipGravity(1);
       e.preventDefault();
     }
   }
@@ -221,17 +275,21 @@
       if (mote.x > CONFIG.width + 10) mote.x = -10;
     }
 
+    // Update gravity flip cooldown & smooth visual inversion
+    if (player.flipCooldown > 0) {
+      player.flipCooldown = Math.max(0, player.flipCooldown - dt);
+    }
+    player.flipVisual += (player.gravityDir - player.flipVisual) * Math.min(1, dt * 14);
+
     // Horizontal movement input with smooth acceleration & deceleration
     const inputDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
 
     if (inputDir !== 0) {
       player.vx += inputDir * player.acceleration * dt;
-      // Clamp to maximum speed
       if (player.vx > player.maxSpeed) player.vx = player.maxSpeed;
       if (player.vx < -player.maxSpeed) player.vx = -player.maxSpeed;
       player.facing = inputDir;
     } else {
-      // Smooth deceleration (friction) to a stop
       const decelAmount = player.deceleration * dt;
       if (Math.abs(player.vx) <= decelAmount) {
         player.vx = 0;
@@ -240,43 +298,91 @@
       }
     }
 
-    // Apply horizontal velocity and enforce launch deck boundaries
+    // Apply horizontal velocity and enforce arena horizontal boundaries
     player.x += player.vx * dt;
-    const deck = platforms[0];
     const halfWidth = player.width * 0.5;
-    const minX = deck.x + halfWidth;
-    const maxX = deck.x + deck.w - halfWidth;
+    if (player.x < halfWidth) {
+      player.x = halfWidth;
+      player.vx = 0;
+    } else if (player.x > CONFIG.width - halfWidth) {
+      player.x = CONFIG.width - halfWidth;
+      player.vx = 0;
+    }
 
-    if (player.x < minX) {
-      player.x = minX;
-      player.vx = 0;
-    } else if (player.x > maxX) {
-      player.x = maxX;
-      player.vx = 0;
+    // Apply gravity force in the active direction
+    const prevY = player.y;
+    player.vy += player.gravityDir * player.gravityForce * dt;
+    if (player.vy > player.maxFallSpeed) player.vy = player.maxFallSpeed;
+    if (player.vy < -player.maxFallSpeed) player.vy = -player.maxFallSpeed;
+    player.y += player.vy * dt;
+
+    // Resolve vertical collisions with platforms, floor, and ceiling
+    player.grounded = false;
+    const pLeft = player.x - halfWidth + 4;
+    const pRight = player.x + halfWidth - 4;
+
+    if (player.gravityDir === 1) {
+      // Downward gravity: land on top surface of platforms or arena floor
+      for (const plat of platforms) {
+        const platY = getPlatformY(plat);
+        if (pRight > plat.x && pLeft < plat.x + plat.w) {
+          if (player.vy >= 0 && prevY <= platY + 6 && player.y >= platY) {
+            player.y = platY;
+            player.vy = 0;
+            player.grounded = true;
+            break;
+          }
+        }
+      }
+      if (!player.grounded && player.y >= ARENA.floorY) {
+        player.y = ARENA.floorY;
+        player.vy = 0;
+        player.grounded = true;
+      }
+    } else {
+      // Upward gravity: land on bottom surface (ceiling) of platforms or arena ceiling
+      for (const plat of platforms) {
+        const platBottom = getPlatformY(plat) + plat.h;
+        if (pRight > plat.x && pLeft < plat.x + plat.w) {
+          if (player.vy <= 0 && prevY >= platBottom - 6 && player.y <= platBottom) {
+            player.y = platBottom;
+            player.vy = 0;
+            player.grounded = true;
+            break;
+          }
+        }
+      }
+      if (!player.grounded && player.y <= ARENA.ceilingY) {
+        player.y = ARENA.ceilingY;
+        player.vy = 0;
+        player.grounded = true;
+      }
     }
 
     // Smooth visual tilt & stride cycle based on velocity
     const speedRatio = Math.abs(player.vx) / player.maxSpeed;
-    const targetTilt = (player.vx / player.maxSpeed) * 0.14;
+    const targetTilt = (player.vx / player.maxSpeed) * 0.14 * player.gravityDir;
     player.tilt += (targetTilt - player.tilt) * Math.min(1, dt * 12);
 
-    if (speedRatio > 0.05) {
+    if (player.grounded && speedRatio > 0.05) {
       player.walkCycle += dt * (6 + speedRatio * 8);
-      player.hoverOffset = Math.sin(player.walkCycle * 2) * 1.6;
+      player.hoverOffset = Math.sin(player.walkCycle * 2) * 1.4;
+    } else if (player.grounded) {
+      player.hoverOffset = Math.sin(state.elapsed * 2.8) * 2.0;
     } else {
-      player.hoverOffset = Math.sin(state.elapsed * 2.8) * 2.5;
+      player.hoverOffset = 0;
     }
 
-    // Spawn anti-gravity thruster particles behind the player (more intense when moving)
-    const spawnInterval = speedRatio > 0.1 ? 0.032 : 0.055;
+    // Spawn anti-gravity thruster particles behind the player
+    const spawnInterval = speedRatio > 0.1 || !player.grounded ? 0.032 : 0.055;
     state.spawnTimer += dt;
     if (state.spawnTimer >= spawnInterval) {
       state.spawnTimer = 0;
       player.thrusterParticles.push({
         x: player.x - player.facing * 12 + (Math.random() - 0.5) * 4,
-        y: player.y - 18 + player.hoverOffset,
+        y: player.y - player.gravityDir * (18 - player.hoverOffset),
         vx: -player.facing * (14 + speedRatio * 48 + Math.random() * 14),
-        vy: 14 + Math.random() * 18,
+        vy: player.gravityDir * (14 + Math.random() * 18),
         life: 0,
         maxLife: 0.4 + Math.random() * 0.25,
         radius: 2.2 + speedRatio * 1.4 + Math.random() * 1.8,
@@ -508,9 +614,19 @@
    * Draw metallic futuristic platforms with glowing anti-gravity emitters.
    */
   function drawPlatforms() {
+    // Subtle glowing arena ceiling & floor gravity rails
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx.fillRect(0, 0, CONFIG.width, ARENA.ceilingY);
+    ctx.fillRect(0, ARENA.floorY, CONFIG.width, CONFIG.height - ARENA.floorY);
+
+    ctx.fillStyle = player.gravityDir === -1 ? PALETTE.violet : "rgba(139, 92, 246, 0.35)";
+    ctx.fillRect(0, ARENA.ceilingY - 2, CONFIG.width, 2);
+
+    ctx.fillStyle = player.gravityDir === 1 ? PALETTE.cyan : "rgba(56, 189, 248, 0.35)";
+    ctx.fillRect(0, ARENA.floorY, CONFIG.width, 2);
+
     for (const plat of platforms) {
-      const bobY = plat.bobAmp ? Math.sin(state.elapsed * plat.bobSpeed + plat.bobPhase) * plat.bobAmp : 0;
-      const y = plat.y + bobY;
+      const y = getPlatformY(plat);
 
       // Support pillar for grounded launch deck
       if (plat.type === "solid") {
@@ -577,29 +693,31 @@
   function drawPlayer() {
     const px = player.x;
     const baseY = player.y;
-    const bodyY = baseY - 26 + player.hoverOffset;
+    const accent = player.gravityDir === 1 ? PALETTE.cyan : PALETTE.violet;
+    const bodyY = baseY - player.gravityDir * (26 - player.hoverOffset);
 
-    // Grounded contact shadow on the launch deck
-    const shadowScale = 1 - (player.hoverOffset / 20);
-    ctx.fillStyle = "rgba(2, 6, 23, 0.55)";
-    ctx.beginPath();
-    ctx.ellipse(px, baseY - 1, 16 * shadowScale, 4 * shadowScale, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // Contact shadow on the active floor/ceiling when grounded
+    if (player.grounded) {
+      const shadowScale = 1 - Math.abs(player.hoverOffset) / 20;
+      ctx.fillStyle = "rgba(2, 6, 23, 0.55)";
+      ctx.beginPath();
+      ctx.ellipse(px, baseY - player.gravityDir * 1, 16 * shadowScale, 4 * shadowScale, 0, 0, Math.PI * 2);
+      ctx.fill();
 
-    // Soft cyan reflection under player boots
-    const footGlow = ctx.createRadialGradient(px, baseY - 2, 1, px, baseY - 2, 22);
-    footGlow.addColorStop(0, "rgba(56, 189, 248, 0.25)");
-    footGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
-    ctx.fillStyle = footGlow;
-    ctx.beginPath();
-    ctx.arc(px, baseY - 2, 22, 0, Math.PI * 2);
-    ctx.fill();
+      const footGlow = ctx.createRadialGradient(px, baseY - player.gravityDir * 2, 1, px, baseY - player.gravityDir * 2, 22);
+      footGlow.addColorStop(0, player.gravityDir === 1 ? "rgba(56, 189, 248, 0.25)" : "rgba(139, 92, 246, 0.28)");
+      footGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+      ctx.fillStyle = footGlow;
+      ctx.beginPath();
+      ctx.arc(px, baseY - player.gravityDir * 2, 22, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Thruster exhaust particles
     for (const p of player.thrusterParticles) {
       const t = 1 - p.life / p.maxLife;
       ctx.globalAlpha = t * 0.75;
-      ctx.fillStyle = t > 0.5 ? PALETTE.cyanBright : PALETTE.teal;
+      ctx.fillStyle = player.gravityDir === 1 ? (t > 0.5 ? PALETTE.cyanBright : PALETTE.teal) : PALETTE.violet;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.radius * t, 0, Math.PI * 2);
       ctx.fill();
@@ -609,14 +727,14 @@
     ctx.save();
     ctx.translate(px, bodyY);
     ctx.rotate(player.tilt);
-    ctx.scale(player.facing, 1);
+    ctx.scale(player.facing, player.flipVisual);
 
     // Back anti-gravity thruster pack
     ctx.fillStyle = PALETTE.suitDark;
     ctx.beginPath();
     ctx.roundRect(-16, -6, 9, 18, 3);
     ctx.fill();
-    ctx.fillStyle = PALETTE.cyan;
+    ctx.fillStyle = accent;
     ctx.fillRect(-14, 10, 5, 3);
 
     // Animated legs / boots
@@ -641,8 +759,8 @@
 
     // Glowing gravity core on chest
     const corePulse = 0.75 + 0.25 * Math.sin(state.elapsed * 4.5);
-    ctx.fillStyle = PALETTE.cyan;
-    ctx.shadowColor = PALETTE.cyan;
+    ctx.fillStyle = accent;
+    ctx.shadowColor = accent;
     ctx.shadowBlur = 10 * corePulse;
     ctx.beginPath();
     ctx.arc(2, 2, 3.6, 0, Math.PI * 2);
@@ -707,15 +825,18 @@
     ctx.fillStyle = PALETTE.textMuted;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText("SECTOR 01  •  GRAV-FIELD NOMINAL", 22, 18);
+    ctx.fillText("SECTOR 01  •  ", 22, 18);
+    ctx.fillStyle = player.gravityDir === 1 ? PALETTE.cyan : PALETTE.violet;
+    ctx.fillText(player.gravityDir === 1 ? "GRAVITY: ↓ NORMAL" : "GRAVITY: ↑ INVERTED", 118, 18);
 
+    ctx.fillStyle = PALETTE.textMuted;
     ctx.textAlign = "right";
     ctx.fillText(`${state.fps} FPS`, CONFIG.width - 22, 18);
 
     ctx.textAlign = "left";
     ctx.fillStyle = "rgba(148, 163, 184, 0.75)";
     ctx.font = "500 12px system-ui, -apple-system, sans-serif";
-    ctx.fillText("CONTROLS: ← → / A D  MOVE", 22, CONFIG.height - 28);
+    ctx.fillText("CONTROLS: ← → / A D  MOVE  •  SPACE / ↑ ↓  FLIP GRAVITY", 22, CONFIG.height - 40);
     ctx.restore();
   }
 
