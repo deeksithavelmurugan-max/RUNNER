@@ -122,6 +122,7 @@
     gravityForce: 1400,
     maxFallSpeed: 680,
     grounded: true,
+    platform: null,      // Currently occupied platform (for smooth riding)
     flipVisual: 1,       // Smoothly interpolates between 1 and -1 for sprite flip
     flipCooldown: 0,
     facing: 1,
@@ -141,6 +142,24 @@
     return plat.y + (plat.bobAmp ? Math.sin(state.elapsed * plat.bobSpeed + plat.bobPhase) * plat.bobAmp : 0);
   }
 
+  /**
+   * Return the player's axis-aligned bounding box (AABB) in world coordinates.
+   * When gravityDir === 1, player.y is the bottom (feet).
+   * When gravityDir === -1, player.y is the top (feet on ceiling).
+   */
+  function getPlayerBounds(x = player.x, y = player.y, gravityDir = player.gravityDir) {
+    const halfW = player.width * 0.5 - 2; // Slight horizontal inset for forgiving edges
+    const top = gravityDir === 1 ? y - player.height : y;
+    const bottom = gravityDir === 1 ? y : y + player.height;
+    return {
+      left: x - halfW,
+      right: x + halfW,
+      top,
+      bottom,
+      halfW,
+    };
+  }
+
   function flipGravity(targetDir = null) {
     if (!player.grounded || player.flipCooldown > 0) return;
 
@@ -149,6 +168,7 @@
 
     player.gravityDir = nextDir;
     player.grounded = false;
+    player.platform = null;
     player.vy = nextDir * 110; // Crisp initial impulse in the new gravity direction
     player.vx *= 0.85;         // Slight horizontal damping prevents uncontrolled drift
     player.flipCooldown = 0.18;
@@ -298,7 +318,8 @@
       }
     }
 
-    // Apply horizontal velocity and enforce arena horizontal boundaries
+    // Apply horizontal velocity and resolve side collisions with solid platforms
+    const prevX = player.x;
     player.x += player.vx * dt;
     const halfWidth = player.width * 0.5;
     if (player.x < halfWidth) {
@@ -309,53 +330,103 @@
       player.vx = 0;
     }
 
+    // Horizontal AABB collision pass against all platforms
+    for (const plat of platforms) {
+      const platY = getPlatformY(plat);
+      const platBottom = platY + plat.h;
+      const box = getPlayerBounds(player.x, player.y, player.gravityDir);
+
+      const overlapsY = box.bottom > platY + 3 && box.top < platBottom - 3;
+      const overlapsX = box.right > plat.x && box.left < plat.x + plat.w;
+
+      if (overlapsX && overlapsY) {
+        if (player.x > prevX) {
+          // Moving right: push flush against left side of platform
+          player.x = plat.x - box.halfW;
+        } else if (player.x < prevX) {
+          // Moving left: push flush against right side of platform
+          player.x = plat.x + plat.w + box.halfW;
+        }
+        player.vx = 0;
+      }
+    }
+
     // Apply gravity force in the active direction
-    const prevY = player.y;
+    const prevBox = getPlayerBounds(player.x, player.y, player.gravityDir);
     player.vy += player.gravityDir * player.gravityForce * dt;
     if (player.vy > player.maxFallSpeed) player.vy = player.maxFallSpeed;
     if (player.vy < -player.maxFallSpeed) player.vy = -player.maxFallSpeed;
     player.y += player.vy * dt;
 
-    // Resolve vertical collisions with platforms, floor, and ceiling
+    // Vertical AABB collision pass with solid platforms, floor, and ceiling
+    const wasOnPlatform = player.platform;
     player.grounded = false;
-    const pLeft = player.x - halfWidth + 4;
-    const pRight = player.x + halfWidth - 4;
+    player.platform = null;
+    let box = getPlayerBounds(player.x, player.y, player.gravityDir);
 
-    if (player.gravityDir === 1) {
-      // Downward gravity: land on top surface of platforms or arena floor
-      for (const plat of platforms) {
-        const platY = getPlatformY(plat);
-        if (pRight > plat.x && pLeft < plat.x + plat.w) {
-          if (player.vy >= 0 && prevY <= platY + 6 && player.y >= platY) {
-            player.y = platY;
-            player.vy = 0;
-            player.grounded = true;
-            break;
-          }
+    for (const plat of platforms) {
+      const platY = getPlatformY(plat);
+      const platBottom = platY + plat.h;
+      const overlapsX = box.right > plat.x && box.left < plat.x + plat.w;
+      if (!overlapsX) continue;
+
+      if (player.vy >= 0 && prevBox.bottom <= platY + 8 && box.bottom >= platY) {
+        // Colliding with the top surface of a platform
+        player.y = player.gravityDir === 1 ? platY : platY - player.height;
+        player.vy = 0;
+        if (player.gravityDir === 1) {
+          player.grounded = true;
+          player.platform = plat;
+        }
+        box = getPlayerBounds(player.x, player.y, player.gravityDir);
+      } else if (player.vy <= 0 && prevBox.top >= platBottom - 8 && box.top <= platBottom) {
+        // Colliding with the bottom surface (ceiling) of a platform
+        player.y = player.gravityDir === -1 ? platBottom : platBottom + player.height;
+        player.vy = 0;
+        if (player.gravityDir === -1) {
+          player.grounded = true;
+          player.platform = plat;
+        }
+        box = getPlayerBounds(player.x, player.y, player.gravityDir);
+      }
+    }
+
+    // Keep player glued smoothly to bobbing hover platforms when walking across them
+    if (!player.grounded && wasOnPlatform && Math.abs(player.vy) < 40) {
+      const platY = getPlatformY(wasOnPlatform);
+      const platBottom = platY + wasOnPlatform.h;
+      if (box.right > wasOnPlatform.x && box.left < wasOnPlatform.x + wasOnPlatform.w) {
+        const snapDist = 10;
+        if (player.gravityDir === 1 && Math.abs(box.bottom - platY) <= snapDist) {
+          player.y = platY;
+          player.vy = 0;
+          player.grounded = true;
+          player.platform = wasOnPlatform;
+        } else if (player.gravityDir === -1 && Math.abs(box.top - platBottom) <= snapDist) {
+          player.y = platBottom;
+          player.vy = 0;
+          player.grounded = true;
+          player.platform = wasOnPlatform;
         }
       }
-      if (!player.grounded && player.y >= ARENA.floorY) {
-        player.y = ARENA.floorY;
-        player.vy = 0;
+    }
+
+    // Arena floor and ceiling solid boundaries
+    box = getPlayerBounds(player.x, player.y, player.gravityDir);
+    if (box.bottom >= ARENA.floorY) {
+      player.y = player.gravityDir === 1 ? ARENA.floorY : ARENA.floorY - player.height;
+      player.vy = 0;
+      if (player.gravityDir === 1) {
         player.grounded = true;
+        player.platform = null;
       }
-    } else {
-      // Upward gravity: land on bottom surface (ceiling) of platforms or arena ceiling
-      for (const plat of platforms) {
-        const platBottom = getPlatformY(plat) + plat.h;
-        if (pRight > plat.x && pLeft < plat.x + plat.w) {
-          if (player.vy <= 0 && prevY >= platBottom - 6 && player.y <= platBottom) {
-            player.y = platBottom;
-            player.vy = 0;
-            player.grounded = true;
-            break;
-          }
-        }
-      }
-      if (!player.grounded && player.y <= ARENA.ceilingY) {
-        player.y = ARENA.ceilingY;
-        player.vy = 0;
+    }
+    if (box.top <= ARENA.ceilingY) {
+      player.y = player.gravityDir === -1 ? ARENA.ceilingY : ARENA.ceilingY + player.height;
+      player.vy = 0;
+      if (player.gravityDir === -1) {
         player.grounded = true;
+        player.platform = null;
       }
     }
 
