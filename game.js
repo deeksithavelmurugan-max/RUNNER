@@ -5,8 +5,29 @@
   const CONFIG = {
     width: 960,
     height: 540,
-    maxDeltaSeconds: 0.05, // Clamp dt to prevent instability after tab switches
-    padding: 16,           // Margin around the canvas inside the viewport
+    maxDeltaSeconds: 0.05,
+    padding: 16,
+  };
+
+  // Consistent visual palette: high-contrast, readable sci-fi tones
+  const PALETTE = {
+    bgTop: "#070b14",
+    bgMid: "#0f172a",
+    bgBottom: "#17253e",
+    cyan: "#38bdf8",
+    cyanBright: "#7dd3fc",
+    teal: "#2dd4bf",
+    violet: "#8b5cf6",
+    amber: "#fbbf24",
+    metalLight: "#475569",
+    metalMid: "#1e293b",
+    metalDark: "#0f172a",
+    suitWhite: "#f1f5f9",
+    suitShade: "#cbd5e1",
+    suitDark: "#334155",
+    visor: "#0b1120",
+    text: "#e6edf3",
+    textMuted: "#94a3b8",
   };
 
   const canvas = document.getElementById("game-canvas");
@@ -15,6 +36,87 @@
   if (!ctx) {
     throw new Error("Could not initialize 2D canvas context.");
   }
+
+  // Deterministic pseudo-random helper for stable decorative layout
+  function seededRandom(seed) {
+    let s = seed % 2147483647;
+    if (s <= 0) s += 2147483646;
+    return () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+  }
+
+  const rand = seededRandom(4207);
+
+  // Scene entities
+  const stars = Array.from({ length: 85 }, () => ({
+    x: rand() * CONFIG.width,
+    y: rand() * (CONFIG.height * 0.85),
+    radius: 0.6 + rand() * 1.6,
+    phase: rand() * Math.PI * 2,
+    speed: 0.8 + rand() * 1.8,
+  }));
+
+  const dustMotes = Array.from({ length: 28 }, () => ({
+    x: rand() * CONFIG.width,
+    y: rand() * CONFIG.height,
+    vy: -8 - rand() * 16,
+    vx: -4 + rand() * 8,
+    radius: 1 + rand() * 2,
+    alpha: 0.2 + rand() * 0.45,
+    color: rand() > 0.35 ? PALETTE.cyan : PALETTE.violet,
+  }));
+
+  // Mid-ground silhouetted towers / orbital structures
+  const skylineTowers = [
+    { x: 40, w: 54, h: 170, beacon: true, beaconPhase: 0.2 },
+    { x: 108, w: 38, h: 120, beacon: false, beaconPhase: 0 },
+    { x: 210, w: 72, h: 215, beacon: true, beaconPhase: 1.4 },
+    { x: 300, w: 46, h: 135, beacon: false, beaconPhase: 0 },
+    { x: 470, w: 64, h: 190, beacon: true, beaconPhase: 2.8 },
+    { x: 550, w: 44, h: 145, beacon: false, beaconPhase: 0 },
+    { x: 690, w: 80, h: 235, beacon: true, beaconPhase: 4.1 },
+    { x: 788, w: 48, h: 155, beacon: false, beaconPhase: 0 },
+    { x: 865, w: 58, h: 195, beacon: true, beaconPhase: 5.2 },
+  ];
+
+  // Platforms (static + gently hovering anti-gravity platforms)
+  const platforms = [
+    // Main grounded launch deck
+    { x: 80, y: 418, w: 300, h: 26, type: "solid", accent: PALETTE.cyan, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
+    // Mid-air hovering gravity decks
+    { x: 425, y: 356, w: 185, h: 22, type: "hover", accent: PALETTE.teal, bobAmp: 6, bobSpeed: 1.6, bobPhase: 0.4 },
+    { x: 660, y: 292, w: 205, h: 22, type: "hover", accent: PALETTE.cyan, bobAmp: 7, bobSpeed: 1.3, bobPhase: 1.9 },
+    // Upper left platform
+    { x: 150, y: 262, w: 165, h: 20, type: "hover", accent: PALETTE.violet, bobAmp: 5, bobSpeed: 1.9, bobPhase: 2.7 },
+    // Inverted ceiling gravity rail
+    { x: 375, y: 112, w: 240, h: 18, type: "inverted", accent: PALETTE.violet, bobAmp: 0, bobSpeed: 0, bobPhase: 0 },
+  ];
+
+  // Vertical gravity flux columns
+  const fluxColumns = [
+    { x: 365, y: 130, w: 48, h: 288, direction: -1, color: PALETTE.violet },
+    { x: 635, y: 150, w: 44, h: 260, direction: 1, color: PALETTE.cyan },
+  ];
+
+  // Floating gravity orbs (decorative focal points)
+  const gravityOrbs = [
+    { x: 232, y: 215, r: 9, color: PALETTE.violet, phase: 0.5 },
+    { x: 518, y: 306, r: 10, color: PALETTE.teal, phase: 1.8 },
+    { x: 762, y: 242, r: 11, color: PALETTE.cyan, phase: 3.1 },
+  ];
+
+  // Player character state (positioned on the main launch deck)
+  const player = {
+    x: 220,
+    y: 418, // Foot/base anchor Y when grounded
+    width: 32,
+    height: 50,
+    facing: 1,
+    hoverOffset: 0,
+    thrusterParticles: [],
+  };
 
   const state = {
     running: false,
@@ -26,11 +128,12 @@
     fpsTimer: 0,
     scale: 1,
     dpr: 1,
+    spawnTimer: 0,
   };
 
   /**
-   * Resize the canvas to fit the viewport while preserving the logical aspect
-   * ratio and keeping drawing crisp on high-DPI displays.
+   * Resize the canvas to fit the viewport while preserving aspect ratio
+   * and keeping drawing crisp on high-DPI displays.
    */
   function resizeCanvas() {
     const availableWidth = Math.max(1, window.innerWidth - CONFIG.padding * 2);
@@ -52,18 +155,17 @@
     canvas.width = Math.floor(CONFIG.width * dpr);
     canvas.height = Math.floor(CONFIG.height * dpr);
 
-    // Map drawing operations directly to logical coordinates
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   /**
-   * Update game state for the current frame.
+   * Update animations and ambient particles.
    * @param {number} dt Delta time in seconds (clamped).
    */
   function update(dt) {
     state.elapsed += dt;
 
-    // Update FPS counter roughly twice per second
+    // FPS tracking
     state.frameCount += 1;
     state.fpsTimer += dt;
     if (state.fpsTimer >= 0.5) {
@@ -71,56 +173,475 @@
       state.frameCount = 0;
       state.fpsTimer = 0;
     }
+
+    // Drift ambient dust motes
+    for (const mote of dustMotes) {
+      mote.x += mote.vx * dt;
+      mote.y += mote.vy * dt;
+      if (mote.y < -10) {
+        mote.y = CONFIG.height + 10;
+        mote.x = rand() * CONFIG.width;
+      }
+      if (mote.x < -10) mote.x = CONFIG.width + 10;
+      if (mote.x > CONFIG.width + 10) mote.x = -10;
+    }
+
+    // Smooth player idle hover / breathing
+    player.hoverOffset = Math.sin(state.elapsed * 2.8) * 2.5;
+
+    // Spawn subtle anti-gravity thruster particles behind the player
+    state.spawnTimer += dt;
+    if (state.spawnTimer >= 0.055) {
+      state.spawnTimer = 0;
+      player.thrusterParticles.push({
+        x: player.x - player.facing * 12 + (Math.random() - 0.5) * 4,
+        y: player.y - 18 + player.hoverOffset,
+        vx: -player.facing * (12 + Math.random() * 14),
+        vy: 18 + Math.random() * 20,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.25,
+        radius: 2.2 + Math.random() * 2,
+      });
+    }
+
+    for (let i = player.thrusterParticles.length - 1; i >= 0; i--) {
+      const p = player.thrusterParticles[i];
+      p.life += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.life >= p.maxLife) {
+        player.thrusterParticles.splice(i, 1);
+      }
+    }
   }
 
   /**
-   * Render the current frame in logical coordinates (CONFIG.width x CONFIG.height).
+   * Draw sky gradient, nebula glows, stars, and distant orbital structures.
    */
-  function render() {
+  function drawBackground() {
     const { width, height } = CONFIG;
 
-    // Clear background
-    ctx.fillStyle = "#111827";
+    // Sky gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, height);
+    sky.addColorStop(0, PALETTE.bgTop);
+    sky.addColorStop(0.55, PALETTE.bgMid);
+    sky.addColorStop(1, PALETTE.bgBottom);
+    ctx.fillStyle = sky;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle reference grid
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
-    ctx.lineWidth = 1;
-    const gridSize = 40;
+    // Subtle nebula glow pools
+    const nebula1 = ctx.createRadialGradient(220, 120, 20, 220, 120, 260);
+    nebula1.addColorStop(0, "rgba(139, 92, 246, 0.14)");
+    nebula1.addColorStop(1, "rgba(139, 92, 246, 0)");
+    ctx.fillStyle = nebula1;
+    ctx.fillRect(0, 0, width, height);
+
+    const nebula2 = ctx.createRadialGradient(740, 200, 30, 740, 200, 310);
+    nebula2.addColorStop(0, "rgba(56, 189, 248, 0.14)");
+    nebula2.addColorStop(1, "rgba(56, 189, 248, 0)");
+    ctx.fillStyle = nebula2;
+    ctx.fillRect(0, 0, width, height);
+
+    // Twinkling starfield
+    for (const s of stars) {
+      const twinkle = 0.45 + 0.55 * Math.sin(state.elapsed * s.speed + s.phase);
+      ctx.globalAlpha = twinkle;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Distant orbital ring arc
+    ctx.save();
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.10)";
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    for (let x = gridSize; x < width; x += gridSize) {
-      ctx.moveTo(x, 0);
+    ctx.arc(width * 0.5, height * 1.15, 580, Math.PI * 1.16, Math.PI * 1.84);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(139, 92, 246, 0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(width * 0.5, height * 1.15, 610, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+    ctx.restore();
+
+    // Distant megastructure planet / station sphere
+    const planetX = 760;
+    const planetY = 128;
+    const planetR = 56;
+    const planetGrad = ctx.createRadialGradient(
+      planetX - 18,
+      planetY - 18,
+      8,
+      planetX,
+      planetY,
+      planetR
+    );
+    planetGrad.addColorStop(0, "rgba(125, 211, 252, 0.25)");
+    planetGrad.addColorStop(0.55, "rgba(30, 41, 59, 0.7)");
+    planetGrad.addColorStop(1, "rgba(15, 23, 42, 0.95)");
+    ctx.fillStyle = planetGrad;
+    ctx.beginPath();
+    ctx.arc(planetX, planetY, planetR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Thin planetary ring
+    ctx.save();
+    ctx.translate(planetX, planetY);
+    ctx.rotate(-0.22);
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.28)";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 88, 18, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Mid-ground silhouetted skyline
+    for (const tower of skylineTowers) {
+      const topY = height - tower.h;
+      ctx.fillStyle = "#0c1425";
+      ctx.fillRect(tower.x, topY, tower.w, tower.h);
+
+      // Subtle rim highlight on tower top
+      ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+      ctx.fillRect(tower.x, topY, tower.w, 2);
+
+      // Vertical window strips
+      ctx.fillStyle = "rgba(148, 163, 184, 0.08)";
+      for (let wy = topY + 16; wy < height - 12; wy += 18) {
+        ctx.fillRect(tower.x + 8, wy, tower.w - 16, 4);
+      }
+
+      // Pulsing aviation/station beacon
+      if (tower.beacon) {
+        const pulse = 0.35 + 0.65 * Math.abs(Math.sin(state.elapsed * 1.5 + tower.beaconPhase));
+        ctx.fillStyle = PALETTE.cyan;
+        ctx.globalAlpha = pulse * 0.9;
+        ctx.beginPath();
+        ctx.arc(tower.x + tower.w / 2, topY - 4, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Subtle atmospheric horizon haze
+    const haze = ctx.createLinearGradient(0, height - 150, 0, height);
+    haze.addColorStop(0, "rgba(15, 23, 42, 0)");
+    haze.addColorStop(1, "rgba(56, 189, 248, 0.08)");
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, height - 150, width, 150);
+
+    // Subtle technical grid near bottom
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.05)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= width; x += 60) {
+      ctx.moveTo(x, height - 90);
       ctx.lineTo(x, height);
     }
-    for (let y = gridSize; y < height; y += gridSize) {
+    for (let y = height - 90; y <= height; y += 30) {
       ctx.moveTo(0, y);
       ctx.lineTo(width, y);
     }
     ctx.stroke();
+  }
 
-    // Animated indicator showing the requestAnimationFrame loop is active
-    const orbitX = width / 2 + Math.cos(state.elapsed * 2) * 140;
-    const orbitY = height / 2 + Math.sin(state.elapsed * 2) * 32;
+  /**
+   * Draw vertical gravity flux streams (decorative energy columns).
+   */
+  function drawFluxColumns() {
+    for (const col of fluxColumns) {
+      const grad = ctx.createLinearGradient(col.x, col.y, col.x + col.w, col.y);
+      const isViolet = col.color === PALETTE.violet;
+      const rgb = isViolet ? "139, 92, 246" : "56, 189, 248";
 
+      grad.addColorStop(0, `rgba(${rgb}, 0)`);
+      grad.addColorStop(0.5, `rgba(${rgb}, 0.12)`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(col.x, col.y, col.w, col.h);
+
+      // Animated chevrons showing gravity pull direction
+      ctx.strokeStyle = `rgba(${rgb}, 0.28)`;
+      ctx.lineWidth = 1.5;
+      const spacing = 44;
+      const scroll = (state.elapsed * 38) % spacing;
+
+      for (let i = 0; i < Math.ceil(col.h / spacing) + 1; i++) {
+        const offset = col.direction < 0 ? spacing - scroll : scroll;
+        const cy = col.y + i * spacing + offset - spacing * 0.5;
+        if (cy < col.y + 8 || cy > col.y + col.h - 8) continue;
+
+        const midX = col.x + col.w / 2;
+        const dirY = col.direction < 0 ? -7 : 7;
+        ctx.beginPath();
+        ctx.moveTo(midX - 10, cy - dirY);
+        ctx.lineTo(midX, cy);
+        ctx.lineTo(midX + 10, cy - dirY);
+        ctx.stroke();
+      }
+    }
+  }
+
+  /**
+   * Draw floating anti-gravity orbs with pulsing concentric rings.
+   */
+  function drawGravityOrbs() {
+    for (const orb of gravityOrbs) {
+      const y = orb.y + Math.sin(state.elapsed * 2.2 + orb.phase) * 6;
+      const pulse = 1 + 0.18 * Math.sin(state.elapsed * 3.1 + orb.phase);
+
+      // Outer glow
+      const glow = ctx.createRadialGradient(orb.x, y, 2, orb.x, y, orb.r * 3.2);
+      glow.addColorStop(0, orb.color + "88");
+      glow.addColorStop(1, orb.color + "00");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(orb.x, y, orb.r * 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Orbiting ring
+      ctx.strokeStyle = orb.color + "aa";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.ellipse(orb.x, y, orb.r * 1.9 * pulse, orb.r * 0.7, state.elapsed * 0.9 + orb.phase, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Core sphere
+      ctx.fillStyle = "#f8fafc";
+      ctx.beginPath();
+      ctx.arc(orb.x, y, orb.r * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = orb.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(orb.x, y, orb.r * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * Draw metallic futuristic platforms with glowing anti-gravity emitters.
+   */
+  function drawPlatforms() {
+    for (const plat of platforms) {
+      const bobY = plat.bobAmp ? Math.sin(state.elapsed * plat.bobSpeed + plat.bobPhase) * plat.bobAmp : 0;
+      const y = plat.y + bobY;
+
+      // Support pillar for grounded launch deck
+      if (plat.type === "solid") {
+        ctx.fillStyle = "#162033";
+        ctx.fillRect(plat.x + 28, y + plat.h, 24, CONFIG.height - (y + plat.h));
+        ctx.fillRect(plat.x + plat.w - 52, y + plat.h, 24, CONFIG.height - (y + plat.h));
+
+        // Subtle vertical accent lights on pillars
+        ctx.fillStyle = plat.accent + "66";
+        ctx.fillRect(plat.x + 38, y + plat.h + 12, 4, CONFIG.height - (y + plat.h) - 24);
+        ctx.fillRect(plat.x + plat.w - 42, y + plat.h + 12, 4, CONFIG.height - (y + plat.h) - 24);
+      }
+
+      // Hover thruster glow underneath floating platforms
+      if (plat.type === "hover") {
+        const ventPositions = [plat.x + 34, plat.x + plat.w - 34];
+        const flicker = 0.75 + 0.25 * Math.sin(state.elapsed * 9 + plat.bobPhase);
+        for (const vx of ventPositions) {
+          const glow = ctx.createRadialGradient(vx, y + plat.h + 6, 2, vx, y + plat.h + 6, 28 * flicker);
+          glow.addColorStop(0, plat.accent + "88");
+          glow.addColorStop(1, plat.accent + "00");
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(vx, y + plat.h + 6, 28 * flicker, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Main platform body
+      const bodyGrad = ctx.createLinearGradient(plat.x, y, plat.x, y + plat.h);
+      bodyGrad.addColorStop(0, "#334155");
+      bodyGrad.addColorStop(0.35, PALETTE.metalMid);
+      bodyGrad.addColorStop(1, PALETTE.metalDark);
+      ctx.fillStyle = bodyGrad;
+
+      ctx.beginPath();
+      ctx.roundRect(plat.x, y, plat.w, plat.h, 5);
+      ctx.fill();
+
+      // Subtle border
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Glowing gravity-rail strip (bottom for inverted, top for normal)
+      const stripY = plat.type === "inverted" ? y + plat.h - 4 : y + 1;
+      ctx.fillStyle = plat.accent;
+      ctx.shadowColor = plat.accent;
+      ctx.shadowBlur = 10;
+      ctx.fillRect(plat.x + 12, stripY, plat.w - 24, 3);
+      ctx.shadowBlur = 0;
+
+      // Panel seam ticks for industrial sci-fi detail
+      ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
+      for (let sx = plat.x + 48; sx < plat.x + plat.w - 24; sx += 48) {
+        ctx.fillRect(sx, y + 6, 2, plat.h - 10);
+      }
+    }
+  }
+
+  /**
+   * Draw the futuristic player character ("GRAV-01") with idle hover & thruster glow.
+   */
+  function drawPlayer() {
+    const px = player.x;
+    const baseY = player.y;
+    const bodyY = baseY - 26 + player.hoverOffset;
+
+    // Grounded contact shadow on the launch deck
+    const shadowScale = 1 - (player.hoverOffset / 20);
+    ctx.fillStyle = "rgba(2, 6, 23, 0.55)";
     ctx.beginPath();
-    ctx.arc(orbitX, orbitY, 10, 0, Math.PI * 2);
-    ctx.fillStyle = "#38bdf8";
+    ctx.ellipse(px, baseY - 1, 16 * shadowScale, 4 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Centered status text
-    ctx.fillStyle = "#e6edf3";
-    ctx.font = "600 28px system-ui, -apple-system, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("HTML5 2D Canvas Ready", width / 2, height / 2 - 70);
+    // Soft cyan reflection under player boots
+    const footGlow = ctx.createRadialGradient(px, baseY - 2, 1, px, baseY - 2, 22);
+    footGlow.addColorStop(0, "rgba(56, 189, 248, 0.25)");
+    footGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+    ctx.fillStyle = footGlow;
+    ctx.beginPath();
+    ctx.arc(px, baseY - 2, 22, 0, Math.PI * 2);
+    ctx.fill();
 
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "14px system-ui, -apple-system, sans-serif";
-    ctx.fillText(
-      `Logical: ${width}×${height}  |  Scale: ${Math.round(state.scale * 100)}%  |  DPR: ${state.dpr}  |  FPS: ${state.fps}`,
-      width / 2,
-      height / 2 + 80
-    );
+    // Thruster exhaust particles
+    for (const p of player.thrusterParticles) {
+      const t = 1 - p.life / p.maxLife;
+      ctx.globalAlpha = t * 0.75;
+      ctx.fillStyle = t > 0.5 ? PALETTE.cyanBright : PALETTE.teal;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius * t, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.save();
+    ctx.translate(px, bodyY);
+    ctx.scale(player.facing, 1);
+
+    // Back anti-gravity thruster pack
+    ctx.fillStyle = PALETTE.suitDark;
+    ctx.beginPath();
+    ctx.roundRect(-16, -6, 9, 18, 3);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.cyan;
+    ctx.fillRect(-14, 10, 5, 3);
+
+    // Legs / boots
+    ctx.fillStyle = PALETTE.suitShade;
+    ctx.beginPath();
+    ctx.roundRect(-8, 12, 6, 12, 3);
+    ctx.roundRect(2, 12, 6, 12, 3);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.suitDark;
+    ctx.fillRect(-9, 20, 8, 4);
+    ctx.fillRect(1, 20, 8, 4);
+
+    // Torso
+    ctx.fillStyle = PALETTE.suitWhite;
+    ctx.beginPath();
+    ctx.roundRect(-10, -8, 20, 22, 7);
+    ctx.fill();
+
+    // Glowing gravity core on chest
+    const corePulse = 0.75 + 0.25 * Math.sin(state.elapsed * 4.5);
+    ctx.fillStyle = PALETTE.cyan;
+    ctx.shadowColor = PALETTE.cyan;
+    ctx.shadowBlur = 10 * corePulse;
+    ctx.beginPath();
+    ctx.arc(2, 2, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Helmet
+    ctx.fillStyle = PALETTE.suitWhite;
+    ctx.beginPath();
+    ctx.roundRect(-10, -25, 21, 18, 8);
+    ctx.fill();
+
+    // Dark curved visor
+    ctx.fillStyle = PALETTE.visor;
+    ctx.beginPath();
+    ctx.roundRect(-1, -21, 13, 10, 4);
+    ctx.fill();
+
+    // Glowing visor eye strip
+    ctx.fillStyle = PALETTE.cyanBright;
+    ctx.shadowColor = PALETTE.cyan;
+    ctx.shadowBlur = 8;
+    ctx.fillRect(1, -17, 9, 2.5);
+    ctx.shadowBlur = 0;
+
+    // Small antenna fin
+    ctx.strokeStyle = PALETTE.suitShade;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-6, -24);
+    ctx.lineTo(-10, -31);
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.teal;
+    ctx.beginPath();
+    ctx.arc(-10, -31, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draw foreground ambient dust motes.
+   */
+  function drawDustMotes() {
+    for (const mote of dustMotes) {
+      ctx.globalAlpha = mote.alpha;
+      ctx.fillStyle = mote.color;
+      ctx.beginPath();
+      ctx.arc(mote.x, mote.y, mote.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Minimal, readable HUD overlay.
+   */
+  function drawHUD() {
+    ctx.save();
+    ctx.font = "600 13px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = PALETTE.textMuted;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("SECTOR 01  •  GRAV-FIELD NOMINAL", 22, 18);
+
+    ctx.textAlign = "right";
+    ctx.fillText(`${state.fps} FPS`, CONFIG.width - 22, 18);
+    ctx.restore();
+  }
+
+  /**
+   * Render the full scene in logical coordinates.
+   */
+  function render() {
+    drawBackground();
+    drawFluxColumns();
+    drawGravityOrbs();
+    drawPlatforms();
+    drawPlayer();
+    drawDustMotes();
+    drawHUD();
   }
 
   /**
@@ -155,11 +676,9 @@
     }
   }
 
-  // Event listeners
   window.addEventListener("resize", resizeCanvas);
   window.addEventListener("beforeunload", stop);
 
-  // Initialize and run
   resizeCanvas();
   render();
   start();
