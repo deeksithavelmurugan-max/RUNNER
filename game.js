@@ -109,6 +109,13 @@
     { x: 762, y: 242, r: 11, color: PALETTE.cyan, phase: 3.1 },
   ];
 
+  // Training level goal beacon on the right platform
+  const goal = {
+    x: 805,
+    y: 292,
+    r: 18,
+  };
+
   // Player character state (positioned on the main launch deck)
   const player = {
     x: 220,
@@ -230,6 +237,9 @@
 
   function resetGame() {
     state.gameOver = false;
+    state.levelComplete = false;
+    state.hasMoved = false;
+    state.hasFlipped = false;
     player.x = 220;
     player.y = platforms[0].y;
     player.vx = 0;
@@ -247,6 +257,18 @@
     effects.ripples.length = 0;
     effects.flashAlpha = 0;
     effects.indicatorSpin = 0;
+  }
+
+  function triggerWinState() {
+    if (state.levelComplete || state.gameOver) return;
+    state.levelComplete = true;
+    player.vx = 0;
+    player.vy = 0;
+    const centerY = player.y - player.gravityDir * (player.height * 0.5);
+    effects.ripples.push({ x: goal.x, y: goal.y - 26, r: 10, maxR: 130, life: 0, maxLife: 0.5, color: PALETTE.teal });
+    effects.flashAlpha = 0.22;
+    effects.flashColor = PALETTE.teal;
+    playGravityFlipSound(-1);
   }
 
   function triggerLoseState() {
@@ -336,6 +358,7 @@
     if (nextDir === player.gravityDir) return;
 
     player.gravityDir = nextDir;
+    state.hasFlipped = true;
     player.grounded = false;
     player.platform = null;
     player.vy = nextDir * 110; // Crisp initial impulse in the new gravity direction
@@ -375,7 +398,7 @@
   };
 
   function handleKeyDown(e) {
-    if (state.gameOver) {
+    if (state.gameOver || state.levelComplete) {
       if (e.code === "KeyR" || e.code === "Enter" || e.code === "Space") {
         if (!e.repeat) resetGame();
         e.preventDefault();
@@ -417,6 +440,9 @@
   const state = {
     running: false,
     gameOver: false,
+    levelComplete: false,
+    hasMoved: false,
+    hasFlipped: false,
     rafId: null,
     lastTime: 0,
     elapsed: 0,
@@ -509,8 +535,8 @@
       }
     }
 
-    // Update particles even during game-over state
-    if (state.gameOver) {
+    // Update particles even during end states
+    if (state.gameOver || state.levelComplete) {
       for (let i = player.thrusterParticles.length - 1; i >= 0; i--) {
         const p = player.thrusterParticles[i];
         p.life += dt;
@@ -527,6 +553,7 @@
     const inputDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
 
     if (inputDir !== 0) {
+      state.hasMoved = true;
       player.vx += inputDir * player.acceleration * dt;
       if (player.vx > player.maxSpeed) player.vx = player.maxSpeed;
       if (player.vx < -player.maxSpeed) player.vx = -player.maxSpeed;
@@ -673,6 +700,15 @@
         triggerLoseState();
         return;
       }
+    }
+
+    // Check training goal beacon collision
+    const goalY = getPlatformY(platforms[2]) - 26;
+    const dx = player.x - goal.x;
+    const dy = (player.y - player.gravityDir * (player.height * 0.5)) - goalY;
+    if (Math.hypot(dx, dy) < goal.r + 18) {
+      triggerWinState();
+      return;
     }
 
     // Smooth visual tilt & stride cycle based on velocity
@@ -1267,6 +1303,60 @@
   }
 
   /**
+   * Draw the training level goal beacon and brief in-world control hints.
+   */
+  function drawTrainingGuides() {
+    // Goal beacon hovering above the right platform
+    const platY = getPlatformY(platforms[2]);
+    const gy = platY - 28 + Math.sin(state.elapsed * 2.5) * 4;
+    const pulse = 1 + 0.14 * Math.sin(state.elapsed * 3.8);
+
+    ctx.save();
+    const glow = ctx.createRadialGradient(goal.x, gy, 4, goal.x, gy, 46 * pulse);
+    glow.addColorStop(0, "rgba(45, 212, 191, 0.45)");
+    glow.addColorStop(1, "rgba(45, 212, 191, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(goal.x, gy, 46 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = PALETTE.teal;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(goal.x, gy, goal.r * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#f0fdfa";
+    ctx.beginPath();
+    ctx.arc(goal.x, gy, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = PALETTE.teal;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText("GOAL", goal.x, gy - 26);
+
+    // Subtle in-world training prompts
+    ctx.font = "600 12px system-ui, -apple-system, sans-serif";
+    ctx.textBaseline = "middle";
+
+    // Prompt 1: Move
+    ctx.fillStyle = state.hasMoved ? "rgba(148, 163, 184, 0.35)" : "rgba(226, 232, 240, 0.85)";
+    ctx.fillText("← → / A D  MOVE", 225, 344);
+
+    // Prompt 2: Flip Gravity
+    ctx.fillStyle = state.hasFlipped ? "rgba(167, 139, 250, 0.45)" : "rgba(196, 181, 253, 0.92)";
+    ctx.fillText("SPACE / ↑  FLIP GRAVITY", 388, 210);
+
+    // Prompt 3: Hazard warning
+    ctx.fillStyle = "rgba(253, 164, 175, 0.72)";
+    ctx.fillText("AVOID SPIKES", 480, ARENA.floorY - 38);
+
+    ctx.restore();
+  }
+
+  /**
    * Render the full scene in logical coordinates.
    */
   function render() {
@@ -1275,9 +1365,45 @@
     drawGravityOrbs();
     drawPlatforms();
     drawHazards();
+    drawTrainingGuides();
     drawPlayer();
     drawDustMotes();
     drawHUD();
+
+    // Level complete overlay card
+    if (state.levelComplete) {
+      ctx.save();
+      ctx.fillStyle = "rgba(7, 11, 20, 0.62)";
+      ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+
+      const cardW = 360;
+      const cardH = 148;
+      const cardX = (CONFIG.width - cardW) * 0.5;
+      const cardY = (CONFIG.height - cardH) * 0.5;
+
+      ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
+      ctx.strokeStyle = PALETTE.teal;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cardX, cardY, cardW, cardH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.teal;
+      ctx.font = "700 26px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("TRAINING COMPLETE", CONFIG.width * 0.5, cardY + 46);
+
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.font = "500 14px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Gravity control verified", CONFIG.width * 0.5, cardY + 80);
+
+      ctx.fillStyle = PALETTE.text;
+      ctx.font = "600 13px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Press R or SPACE to Replay", CONFIG.width * 0.5, cardY + 114);
+      ctx.restore();
+    }
 
     // Lose state overlay card
     if (state.gameOver) {
